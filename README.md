@@ -98,6 +98,7 @@ Australian spelling is intentional throughout the app. Use `organisation`, not `
 Prerequisites:
 
 - Node.js 20+
+- Go 1.25+ on `PATH` (or `TURBOPACK_GO`), for the Go open-tracking pixel at `app/(tracking)/p/[...token]/route.go`. `next start` and standalone output do not need Go.
 - pnpm
 - Docker, if you want the local Postgres workflow below
 
