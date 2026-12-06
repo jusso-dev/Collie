@@ -27,6 +27,7 @@ import {
 } from "@/lib/db/schema";
 import { buildCampaignTrackingUrls } from "@/lib/email/campaign-renderer";
 import { trackingUrlWarning } from "@/lib/tracking/public-url";
+import { isTransportConfigured } from "@/lib/email/campaign-sender";
 
 function rate(numerator: number, denominator: number) {
   if (denominator === 0) return "No data";
@@ -217,16 +218,7 @@ export default async function CampaignResultsPage({
     });
   const warning = trackingUrlWarning();
   const liveRefreshEnabled = !["completed", "cancelled"].includes(campaign.status);
-  const sendingConfigured =
-    organisation.sendingTransport === "smtp"
-      ? Boolean(
-          organisation.smtpHost &&
-            organisation.smtpPort &&
-            organisation.smtpUsernameEncrypted &&
-            organisation.smtpPasswordEncrypted &&
-            (organisation.smtpFromAddress || organisation.senderFromAddress),
-        )
-      : Boolean(organisation.resendApiKeyEncrypted && organisation.senderFromAddress);
+  const sendingConfigured = isTransportConfigured(organisation);
   const launchable = ["draft", "scheduled", "paused"].includes(campaign.status);
   const now = new Date();
   const isDeepfakeCampaign =

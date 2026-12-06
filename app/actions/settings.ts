@@ -17,14 +17,15 @@ import {
 import {
   getTransportForOrganisation,
   renderTestEmailFor,
+  SENDING_TRANSPORT_LABELS,
   TransientSendError,
-  type OrganisationTransportConfig,
+  type SendingTransportName,
 } from "@/lib/email/campaign-sender";
 import { pathWithToast } from "@/lib/navigation/toast";
 
 const PASSWORD_PLACEHOLDER = "__keep_existing__";
 
-const transportEnum = z.enum(["resend", "smtp"]);
+const transportEnum = z.enum(["resend", "aws_ses", "azure_acs"]);
 
 const complianceRetentionSettingsSchema = z.object({
   orgSlug: z.string().min(1),
@@ -56,54 +57,31 @@ const sendingSettingsSchema = z
       .or(z.literal(""))
       .transform((value) => (value ? value : null)),
     resendApiKey: z.string().trim().optional().default(""),
-    smtpHost: z.string().trim().optional().default(""),
-    smtpPort: z
+    awsSesRegion: z
       .string()
       .trim()
+      .toLowerCase()
       .optional()
       .default("")
-      .transform((value) => (value ? Number(value) : null))
-      .pipe(z.number().int().positive().max(65535).nullable()),
-    smtpUsername: z.string().trim().optional().default(""),
-    smtpPassword: z.string().optional().default(""),
-    smtpSecure: z
-      .string()
-      .optional()
-      .transform((value) => value === "on" || value === "true"),
-    smtpFromAddress: z
-      .string()
-      .trim()
-      .optional()
-      .default("")
-      .transform((value) => (value ? value : null))
-      .pipe(z.string().email("Enter a valid SMTP From address").nullable()),
+      .refine((value) => !value || /^[a-z]{2}(-[a-z]+)+-\d$/.test(value), "Enter a valid AWS region, e.g. ap-southeast-2."),
+    awsSesAccessKeyId: z.string().trim().optional().default(""),
+    awsSesSecretAccessKey: z.string().optional().default(""),
+    awsSesConfigurationSet: z.string().trim().optional().default(""),
+    acsConnectionString: z.string().trim().optional().default(""),
   })
   .superRefine((value, ctx) => {
-    if (value.transport === "resend") {
-      if (value.resendApiKey && value.resendApiKey.length < 8) {
-        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["resendApiKey"], message: "Enter a valid Resend API key." });
-      }
-      if (!value.senderFromAddress) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ["senderFromAddress"],
-          message: "Enter a sender From address for Resend.",
-        });
-      }
-    } else {
-      if (!value.smtpHost) {
-        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["smtpHost"], message: "Enter an SMTP host." });
-      }
-      if (!value.smtpPort) {
-        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["smtpPort"], message: "Enter an SMTP port." });
-      }
-      if (!value.smtpFromAddress) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ["smtpFromAddress"],
-          message: "Enter an SMTP From address.",
-        });
-      }
+    if (!value.senderFromAddress) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["senderFromAddress"],
+        message: "Enter a sender From address.",
+      });
+    }
+    if (value.transport === "resend" && value.resendApiKey && value.resendApiKey.length < 8) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["resendApiKey"], message: "Enter a valid Resend API key." });
+    }
+    if (value.transport === "aws_ses" && !value.awsSesRegion) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["awsSesRegion"], message: "Enter the Amazon SES region." });
     }
   });
 
@@ -169,12 +147,11 @@ export async function saveSendingSettings(formData: FormData) {
     transport: stringFromForm(formData, "transport") || "resend",
     senderFromAddress: stringFromForm(formData, "senderFromAddress"),
     resendApiKey: stringFromForm(formData, "resendApiKey"),
-    smtpHost: stringFromForm(formData, "smtpHost"),
-    smtpPort: stringFromForm(formData, "smtpPort"),
-    smtpUsername: stringFromForm(formData, "smtpUsername"),
-    smtpPassword: rawFromForm(formData, "smtpPassword"),
-    smtpSecure: stringFromForm(formData, "smtpSecure"),
-    smtpFromAddress: stringFromForm(formData, "smtpFromAddress"),
+    awsSesRegion: stringFromForm(formData, "awsSesRegion"),
+    awsSesAccessKeyId: stringFromForm(formData, "awsSesAccessKeyId"),
+    awsSesSecretAccessKey: rawFromForm(formData, "awsSesSecretAccessKey"),
+    awsSesConfigurationSet: stringFromForm(formData, "awsSesConfigurationSet"),
+    acsConnectionString: stringFromForm(formData, "acsConnectionString"),
   });
   const organisation = await requireOrganisationRoleForSlug(data.orgSlug, ["owner", "admin"]);
 
@@ -195,23 +172,33 @@ export async function saveSendingSettings(formData: FormData) {
     } else if (/^re_[A-Za-z0-9_-]+$/.test(organisation.resendApiKeyEncrypted)) {
       updates.resendApiKeyEncrypted = sealTotpSecret(organisation.resendApiKeyEncrypted);
     }
-  } else {
-    updates.smtpHost = data.smtpHost || null;
-    updates.smtpPort = data.smtpPort;
-    updates.smtpSecure = data.smtpSecure;
-    updates.smtpFromAddress = data.smtpFromAddress;
+  } else if (data.transport === "aws_ses") {
+    updates.awsSesRegion = data.awsSesRegion;
+    updates.awsSesConfigurationSet = data.awsSesConfigurationSet || null;
 
-    if (data.smtpUsername) {
-      updates.smtpUsernameEncrypted = sealTotpSecret(data.smtpUsername);
-    } else if (formData.has("smtpUsername") && stringFromForm(formData, "smtpUsername") === "") {
-      updates.smtpUsernameEncrypted = null;
+    // Blank key fields keep the stored keys. Clearing both switches to the
+    // AWS default credential chain (IAM role).
+    if (formData.get("awsSesUseIamRole") === "on") {
+      updates.awsSesAccessKeyIdEncrypted = null;
+      updates.awsSesSecretAccessKeyEncrypted = null;
+    } else {
+      const hasKeyId = Boolean(data.awsSesAccessKeyId || organisation.awsSesAccessKeyIdEncrypted);
+      const hasSecret = Boolean(data.awsSesSecretAccessKey || organisation.awsSesSecretAccessKeyEncrypted);
+      if (hasKeyId !== hasSecret) {
+        throw new Error("Enter both the AWS access key ID and secret access key, or tick 'Use IAM role'.");
+      }
+      if (data.awsSesAccessKeyId) {
+        updates.awsSesAccessKeyIdEncrypted = sealTotpSecret(data.awsSesAccessKeyId);
+      }
+      if (data.awsSesSecretAccessKey && data.awsSesSecretAccessKey !== PASSWORD_PLACEHOLDER) {
+        updates.awsSesSecretAccessKeyEncrypted = sealTotpSecret(data.awsSesSecretAccessKey);
+      }
     }
-
-    // Treat empty string as "no change", explicit placeholder also = "no
-    // change". Anything else replaces the sealed password. This lets the form
-    // re-render without leaking the cleartext password to the client.
-    if (data.smtpPassword && data.smtpPassword !== PASSWORD_PLACEHOLDER) {
-      updates.smtpPasswordEncrypted = sealTotpSecret(data.smtpPassword);
+  } else {
+    if (data.acsConnectionString) {
+      updates.acsConnectionStringEncrypted = sealTotpSecret(data.acsConnectionString);
+    } else if (!organisation.acsConnectionStringEncrypted) {
+      throw new Error("Enter an Azure Communication Services connection string.");
     }
   }
 
@@ -311,8 +298,8 @@ const testSendSchema = z.object({
 });
 
 export type TransportTestResult =
-  | { ok: true; transport: "resend" | "smtp"; messageId: string | null; recipient: string }
-  | { ok: false; transport: "resend" | "smtp" | "unknown"; error: string };
+  | { ok: true; transport: SendingTransportName; messageId: string | null; recipient: string }
+  | { ok: false; transport: SendingTransportName | "unknown"; error: string };
 
 export async function sendTransportTestEmail(_prevState: TransportTestResult | null, formData: FormData): Promise<TransportTestResult> {
   let parsed;
@@ -340,21 +327,8 @@ export async function sendTransportTestEmail(_prevState: TransportTestResult | n
     };
   }
 
-  const config: OrganisationTransportConfig = {
-    name: organisation.name,
-    sendingTransport: organisation.sendingTransport,
-    senderFromAddress: organisation.senderFromAddress,
-    resendApiKeyEncrypted: organisation.resendApiKeyEncrypted,
-    smtpHost: organisation.smtpHost,
-    smtpPort: organisation.smtpPort,
-    smtpUsernameEncrypted: organisation.smtpUsernameEncrypted,
-    smtpPasswordEncrypted: organisation.smtpPasswordEncrypted,
-    smtpSecure: organisation.smtpSecure,
-    smtpFromAddress: organisation.smtpFromAddress,
-  };
-
   try {
-    const transport = getTransportForOrganisation(config);
+    const transport = getTransportForOrganisation(organisation);
     const result = await transport.send(renderTestEmailFor({ organisationName: organisation.name, recipient: parsed.recipient }));
 
     return {
@@ -364,20 +338,17 @@ export async function sendTransportTestEmail(_prevState: TransportTestResult | n
       recipient: parsed.recipient,
     };
   } catch (error) {
-    const transportName: "resend" | "smtp" =
-      organisation.sendingTransport === "smtp" ? "smtp" : "resend";
-
     if (error instanceof TransientSendError) {
       return {
         ok: false,
         transport: error.transport,
-        error: `Transient ${error.transport.toUpperCase()} ${error.code ?? ""} — ${error.message}`.trim(),
+        error: `Transient ${SENDING_TRANSPORT_LABELS[error.transport]} ${error.code ?? ""} — ${error.message}`.trim(),
       };
     }
 
     return {
       ok: false,
-      transport: transportName,
+      transport: organisation.sendingTransport,
       error: error instanceof Error ? error.message : "Send failed",
     };
   }

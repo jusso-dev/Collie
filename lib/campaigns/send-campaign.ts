@@ -157,9 +157,6 @@ function effectiveTimezone(campaign: LoadedCampaign, target: TargetRow): string 
 }
 
 function senderAddressFor(org: OrganisationSendConfig): string | null {
-  if (org.sendingTransport === "smtp") {
-    return org.smtpFromAddress?.trim() || org.senderFromAddress?.trim() || null;
-  }
   return org.senderFromAddress?.trim() || null;
 }
 
@@ -775,12 +772,11 @@ async function loadOrganisationSendConfig(organisationId: string): Promise<Organ
       senderFromAddress: organisations.senderFromAddress,
       resendApiKeyEncrypted: organisations.resendApiKeyEncrypted,
       sendingTransport: organisations.sendingTransport,
-      smtpHost: organisations.smtpHost,
-      smtpPort: organisations.smtpPort,
-      smtpUsernameEncrypted: organisations.smtpUsernameEncrypted,
-      smtpPasswordEncrypted: organisations.smtpPasswordEncrypted,
-      smtpSecure: organisations.smtpSecure,
-      smtpFromAddress: organisations.smtpFromAddress,
+      awsSesRegion: organisations.awsSesRegion,
+      awsSesAccessKeyIdEncrypted: organisations.awsSesAccessKeyIdEncrypted,
+      awsSesSecretAccessKeyEncrypted: organisations.awsSesSecretAccessKeyEncrypted,
+      awsSesConfigurationSet: organisations.awsSesConfigurationSet,
+      acsConnectionStringEncrypted: organisations.acsConnectionStringEncrypted,
       twilioAccountSidEncrypted: organisations.twilioAccountSidEncrypted,
       twilioAuthTokenEncrypted: organisations.twilioAuthTokenEncrypted,
       twilioMessagingServiceSidEncrypted: organisations.twilioMessagingServiceSidEncrypted,

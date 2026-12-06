@@ -1,11 +1,13 @@
+import { EmailClient, KnownEmailSendStatus } from "@azure/communication-email";
+import { SESv2Client, SendEmailCommand } from "@aws-sdk/client-sesv2";
 import { Resend } from "resend";
-import nodemailer, { type Transporter } from "nodemailer";
 
 import { openTotpSecret } from "@/lib/auth/totp";
 import { renderSimulationAttachments, type SimulationAttachmentPayload } from "@/lib/attachments/renderers";
 import { renderCampaignEmail } from "@/lib/email/campaign-renderer";
+import { SENDING_TRANSPORT_LABELS, type SendingTransportName } from "@/lib/email/transport-names";
 
-export type SendingTransportName = "resend" | "smtp";
+export { SENDING_TRANSPORT_LABELS, type SendingTransportName };
 
 export type CampaignSendInput = {
   organisationName: string;
@@ -46,8 +48,8 @@ export interface CampaignTransport {
 }
 
 /**
- * Thrown when the remote MTA reports a transient failure (e.g. SMTP 421/451)
- * and the sender should back off and retry later. Callers — the campaign
+ * Thrown when the provider reports a transient failure (throttling, rate
+ * limits) and the sender should back off and retry later. Callers — the campaign
  * dispatcher in particular — should treat this as "leave target unsent, retry
  * on the next tick" rather than a permanent error.
  */
@@ -92,6 +94,55 @@ function attachmentMetadata(attachments: SimulationAttachmentPayload[]) {
   return attachments.map((attachment) => attachment.metadata);
 }
 
+function attachmentBytes(attachment: SimulationAttachmentPayload): Buffer {
+  return typeof attachment.content === "string"
+    ? Buffer.from(attachment.content, "utf8")
+    : attachment.content;
+}
+
+type RenderedCampaignMessage = {
+  rendered: ReturnType<typeof renderCampaignEmail>;
+  attachments: SimulationAttachmentPayload[];
+};
+
+function renderMessage(organisationName: string, input: CampaignSendInput): RenderedCampaignMessage {
+  const rendered = renderCampaignEmail({
+    organisationName,
+    template: input.template,
+    employee: input.employee,
+    token: input.token,
+  });
+  const attachments = renderSimulationAttachments({
+    kind: input.template.category,
+    organisationName,
+    subject: rendered.subject,
+    employee: input.employee,
+    token: input.token,
+  });
+  return { rendered, attachments };
+}
+
+function sendResult(
+  transport: SendingTransportName,
+  messageId: string | null,
+  { rendered, attachments }: RenderedCampaignMessage,
+): CampaignSendResult {
+  return {
+    transport,
+    messageId,
+    subject: rendered.subject,
+    html: rendered.html,
+    text: rendered.text,
+    clickUrl: rendered.clickUrl,
+    qrUrl: rendered.qrUrl,
+    pixelUrl: rendered.pixelUrl,
+    reportUrl: rendered.reportUrl,
+    replyAddress: rendered.replyAddress,
+    headers: rendered.headers,
+    attachments: attachments.length ? attachmentMetadata(attachments) : undefined,
+  };
+}
+
 class ResendTransport implements CampaignTransport {
   readonly name = "resend" as const;
   private readonly config: ResendTransportConfig;
@@ -101,20 +152,8 @@ class ResendTransport implements CampaignTransport {
   }
 
   async send(input: CampaignSendInput): Promise<CampaignSendResult> {
-    const rendered = renderCampaignEmail({
-      organisationName: this.config.organisationName,
-      template: input.template,
-      employee: input.employee,
-      token: input.token,
-    });
-    const attachments = renderSimulationAttachments({
-      kind: input.template.category,
-      organisationName: this.config.organisationName,
-      subject: rendered.subject,
-      employee: input.employee,
-      token: input.token,
-    });
-
+    const message = renderMessage(this.config.organisationName, input);
+    const { rendered, attachments } = message;
     const resend = new Resend(this.config.apiKey);
 
     try {
@@ -133,20 +172,7 @@ class ResendTransport implements CampaignTransport {
         throw new Error(response.error.message);
       }
 
-      return {
-        transport: this.name,
-        messageId: response.data?.id ?? null,
-        subject: rendered.subject,
-        html: rendered.html,
-        text: rendered.text,
-        clickUrl: rendered.clickUrl,
-        qrUrl: rendered.qrUrl,
-        pixelUrl: rendered.pixelUrl,
-        reportUrl: rendered.reportUrl,
-        replyAddress: rendered.replyAddress,
-        headers: rendered.headers,
-        attachments: attachments.length ? attachmentMetadata(attachments) : undefined,
-      };
+      return sendResult(this.name, response.data?.id ?? null, message);
     } catch (error) {
       if (isResendRateLimitError(error)) {
         throw new TransientSendError({
@@ -167,116 +193,150 @@ class ResendTransport implements CampaignTransport {
   }
 }
 
-type SmtpTransportConfig = {
-  host: string;
-  port: number;
-  secure: boolean; // when true, enforce TLS (STARTTLS upgrade required, fail closed on bad cert)
-  username: string | null;
-  password: string | null;
+type AwsSesTransportConfig = {
+  region: string;
+  /** Both unset means use the AWS SDK default credential chain. */
+  accessKeyId: string | null;
+  secretAccessKey: string | null;
+  configurationSet: string | null;
   from: string;
   organisationName: string;
 };
 
-const TRANSIENT_SMTP_CODES = new Set([421, 450, 451, 452, 471]);
+const SES_TRANSIENT_ERRORS = new Set(["TooManyRequestsException", "LimitExceededException", "ThrottlingException"]);
 
-class SmtpTransport implements CampaignTransport {
-  readonly name = "smtp" as const;
-  private readonly config: SmtpTransportConfig;
+class AwsSesTransport implements CampaignTransport {
+  readonly name = "aws_ses" as const;
+  private readonly config: AwsSesTransportConfig;
 
-  constructor(config: SmtpTransportConfig) {
+  constructor(config: AwsSesTransportConfig) {
     this.config = config;
   }
 
-  private buildTransporter(): Transporter {
-    const secure = this.config.secure;
-    const auth =
-      this.config.username && this.config.password
-        ? { user: this.config.username, pass: this.config.password }
-        : undefined;
-
-    return nodemailer.createTransport({
-      host: this.config.host,
-      port: this.config.port,
-      // Use implicit TLS on the 465 wire, STARTTLS on every other port. Either
-      // way, when the operator has flagged `smtpSecure`, we refuse to send
-      // unless the channel is encrypted (fail closed on cert errors).
-      secure: secure && this.config.port === 465,
-      requireTLS: secure,
-      auth,
-      tls: secure
-        ? {
-            rejectUnauthorized: true,
-            minVersion: "TLSv1.2",
-          }
-        : undefined,
+  private client() {
+    const { region, accessKeyId, secretAccessKey } = this.config;
+    return new SESv2Client({
+      region,
+      credentials: accessKeyId && secretAccessKey ? { accessKeyId, secretAccessKey } : undefined,
     });
   }
 
   async send(input: CampaignSendInput): Promise<CampaignSendResult> {
-    const rendered = renderCampaignEmail({
-      organisationName: this.config.organisationName,
-      template: input.template,
-      employee: input.employee,
-      token: input.token,
-    });
-    const attachments = renderSimulationAttachments({
-      kind: input.template.category,
-      organisationName: this.config.organisationName,
-      subject: rendered.subject,
-      employee: input.employee,
-      token: input.token,
-    });
-
-    const transporter = this.buildTransporter();
+    const message = renderMessage(this.config.organisationName, input);
+    const { rendered, attachments } = message;
+    const client = this.client();
 
     try {
-      const info = await transporter.sendMail({
-        from: this.config.from,
-        to: input.employee.email,
-        replyTo: rendered.replyAddress,
-        subject: rendered.subject,
-        html: rendered.html,
-        text: rendered.text,
-        headers: rendered.headers,
-        attachments: attachments.length ? attachmentMailParts(attachments) : undefined,
-      });
-
-      return {
-        transport: this.name,
-        messageId: info.messageId ?? null,
-        subject: rendered.subject,
-        html: rendered.html,
-        text: rendered.text,
-        clickUrl: rendered.clickUrl,
-        qrUrl: rendered.qrUrl,
-        pixelUrl: rendered.pixelUrl,
-        reportUrl: rendered.reportUrl,
-        replyAddress: rendered.replyAddress,
-        headers: rendered.headers,
-        attachments: attachments.length ? attachmentMetadata(attachments) : undefined,
-      };
+      const response = await client.send(
+        new SendEmailCommand({
+          FromEmailAddress: this.config.from,
+          Destination: { ToAddresses: [input.employee.email] },
+          ReplyToAddresses: [rendered.replyAddress],
+          ConfigurationSetName: this.config.configurationSet ?? undefined,
+          Content: {
+            Simple: {
+              Subject: { Data: rendered.subject, Charset: "UTF-8" },
+              Body: {
+                Html: { Data: rendered.html, Charset: "UTF-8" },
+                Text: { Data: rendered.text, Charset: "UTF-8" },
+              },
+              Headers: Object.entries(rendered.headers).map(([Name, Value]) => ({ Name, Value })),
+              Attachments: attachments.length
+                ? attachments.map((attachment) => ({
+                    FileName: attachment.filename,
+                    ContentType: attachment.contentType,
+                    RawContent: attachmentBytes(attachment),
+                  }))
+                : undefined,
+            },
+          },
+        }),
+      );
+      return sendResult(this.name, response.MessageId ?? null, message);
     } catch (error) {
-      const code = extractSmtpResponseCode(error);
-      if (code !== undefined && TRANSIENT_SMTP_CODES.has(code)) {
+      const errorName = error instanceof Error ? error.name : "";
+      if (SES_TRANSIENT_ERRORS.has(errorName)) {
         throw new TransientSendError({
           transport: this.name,
-          message: error instanceof Error ? error.message : `SMTP ${code}`,
-          code,
+          message: error instanceof Error ? error.message : "Amazon SES throttled the request",
+          code: errorName,
           cause: error,
         });
       }
       throw error;
     } finally {
-      transporter.close();
+      client.destroy();
     }
   }
 
   async verify(): Promise<void> {
-    const transporter = this.buildTransporter();
+    if (!/^[a-z]{2}(-[a-z]+)+-\d$/.test(this.config.region)) {
+      throw new Error("Enter a valid AWS region, for example ap-southeast-2.");
+    }
+    if (Boolean(this.config.accessKeyId) !== Boolean(this.config.secretAccessKey)) {
+      throw new Error("Provide both the AWS access key ID and secret access key, or neither to use the IAM role.");
+    }
+  }
+}
+
+type AzureAcsTransportConfig = {
+  connectionString: string;
+  from: string;
+  organisationName: string;
+};
+
+class AzureAcsTransport implements CampaignTransport {
+  readonly name = "azure_acs" as const;
+  private readonly config: AzureAcsTransportConfig;
+
+  constructor(config: AzureAcsTransportConfig) {
+    this.config = config;
+  }
+
+  async send(input: CampaignSendInput): Promise<CampaignSendResult> {
+    const message = renderMessage(this.config.organisationName, input);
+    const { rendered, attachments } = message;
+    const client = new EmailClient(this.config.connectionString);
+
     try {
-      await transporter.verify();
-    } finally {
-      transporter.close();
+      const poller = await client.beginSend({
+        senderAddress: this.config.from,
+        recipients: { to: [{ address: input.employee.email }] },
+        replyTo: [{ address: rendered.replyAddress }],
+        content: { subject: rendered.subject, html: rendered.html, plainText: rendered.text },
+        headers: rendered.headers,
+        // Collie records opens and clicks itself; ACS tracking would rewrite
+        // links and double count.
+        disableUserEngagementTracking: true,
+        attachments: attachments.length
+          ? attachments.map((attachment) => ({
+              name: attachment.filename,
+              contentType: attachment.contentType,
+              contentInBase64: attachmentBytes(attachment).toString("base64"),
+            }))
+          : undefined,
+      });
+      const result = await poller.pollUntilDone();
+      if (result.status !== KnownEmailSendStatus.Succeeded) {
+        throw new Error(result.error?.message ?? `Azure Communication Services send ${result.status}`);
+      }
+      return sendResult(this.name, result.id ?? null, message);
+    } catch (error) {
+      if (extractStatusCode(error) === 429) {
+        throw new TransientSendError({
+          transport: this.name,
+          message: error instanceof Error ? error.message : "Azure Communication Services rate limit hit",
+          code: 429,
+          cause: error,
+        });
+      }
+      throw error;
+    }
+  }
+
+  async verify(): Promise<void> {
+    if (!/endpoint=https:\/\/[^;]+;accesskey=.+/i.test(this.config.connectionString)) {
+      throw new Error("Azure Communication Services connection strings look like endpoint=https://...;accesskey=...");
     }
   }
 }
@@ -286,13 +346,25 @@ export type OrganisationTransportConfig = {
   sendingTransport: SendingTransportName;
   senderFromAddress: string | null;
   resendApiKeyEncrypted: string | null;
-  smtpHost: string | null;
-  smtpPort: number | null;
-  smtpUsernameEncrypted: string | null;
-  smtpPasswordEncrypted: string | null;
-  smtpSecure: boolean;
-  smtpFromAddress: string | null;
+  awsSesRegion: string | null;
+  awsSesAccessKeyIdEncrypted: string | null;
+  awsSesSecretAccessKeyEncrypted: string | null;
+  awsSesConfigurationSet: string | null;
+  acsConnectionStringEncrypted: string | null;
 };
+
+/** True when the organisation has everything its selected transport needs. */
+export function isTransportConfigured(org: OrganisationTransportConfig): boolean {
+  if (!org.senderFromAddress?.trim()) return false;
+  switch (org.sendingTransport) {
+    case "aws_ses":
+      return Boolean(org.awsSesRegion?.trim());
+    case "azure_acs":
+      return Boolean(org.acsConnectionStringEncrypted);
+    default:
+      return Boolean(org.resendApiKeyEncrypted);
+  }
+}
 
 function decryptIfSet(sealed: string | null): string | null {
   if (!sealed) return null;
@@ -304,34 +376,42 @@ function decryptIfSet(sealed: string | null): string | null {
 }
 
 export function getTransportForOrganisation(org: OrganisationTransportConfig): CampaignTransport {
-  if (org.sendingTransport === "smtp") {
-    const host = org.smtpHost?.trim();
-    const port = org.smtpPort;
-    const from = org.smtpFromAddress?.trim() || org.senderFromAddress?.trim();
-    if (!host || !port || !from) {
-      throw new Error("Configure the SMTP host, port and From address in Settings before sending.");
+  const from = org.senderFromAddress?.trim();
+  const label = SENDING_TRANSPORT_LABELS[org.sendingTransport] ?? "email";
+  if (!from) {
+    throw new Error(`Add a sender From address in Settings before sending with ${label}.`);
+  }
+
+  if (org.sendingTransport === "aws_ses") {
+    const region = org.awsSesRegion?.trim();
+    if (!region) {
+      throw new Error("Configure the Amazon SES region in Settings before sending.");
     }
-    return new SmtpTransport({
-      host,
-      port,
-      secure: org.smtpSecure,
-      username: decryptIfSet(org.smtpUsernameEncrypted),
-      password: decryptIfSet(org.smtpPasswordEncrypted),
+    return new AwsSesTransport({
+      region,
+      accessKeyId: decryptIfSet(org.awsSesAccessKeyIdEncrypted),
+      secretAccessKey: decryptIfSet(org.awsSesSecretAccessKeyEncrypted),
+      configurationSet: org.awsSesConfigurationSet?.trim() || null,
       from,
       organisationName: org.name,
     });
   }
 
-  if (!org.resendApiKeyEncrypted || !org.senderFromAddress) {
-    throw new Error("Add a Resend API key and sender From address in Settings before sending.");
+  if (org.sendingTransport === "azure_acs") {
+    const connectionString = decryptIfSet(org.acsConnectionStringEncrypted);
+    if (!connectionString) {
+      throw new Error("Add an Azure Communication Services connection string in Settings before sending.");
+    }
+    return new AzureAcsTransport({ connectionString, from, organisationName: org.name });
   }
+
   const apiKey = decryptIfSet(org.resendApiKeyEncrypted);
   if (!apiKey) {
     throw new Error("Add a Resend API key and sender From address in Settings before sending.");
   }
   return new ResendTransport({
     apiKey,
-    from: org.senderFromAddress,
+    from,
     organisationName: org.name,
   });
 }
@@ -377,18 +457,6 @@ export function renderTestEmailFor(input: { organisationName: string; recipient:
     // matched against a real campaign target in webhooks.
     token: `test-${stamp.replace(/[^0-9]/g, "")}`,
   };
-}
-
-function extractSmtpResponseCode(error: unknown): number | undefined {
-  if (!error || typeof error !== "object") return undefined;
-  const maybe = error as { responseCode?: unknown; code?: unknown };
-  if (typeof maybe.responseCode === "number") return maybe.responseCode;
-  if (typeof maybe.code === "number") return maybe.code;
-  if (typeof maybe.code === "string") {
-    const parsed = Number.parseInt(maybe.code, 10);
-    if (!Number.isNaN(parsed)) return parsed;
-  }
-  return undefined;
 }
 
 function extractStatusCode(error: unknown): number | string | undefined {

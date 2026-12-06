@@ -87,7 +87,7 @@ export const assignmentSource = pgEnum("assignment_source", [
   "scheduled",
   "manual",
 ]);
-export const sendingTransport = pgEnum("sending_transport", ["resend", "smtp"]);
+export const sendingTransport = pgEnum("sending_transport", ["resend", "aws_ses", "azure_acs"]);
 export const deepfakeAssetStatus = pgEnum("deepfake_asset_status", [
   "draft",
   "pending_approval",
@@ -151,12 +151,14 @@ export const organisations = pgTable(
     auditRetentionDays: integer("audit_retention_days").default(395).notNull(),
     eventPiiScrubDays: integer("event_pii_scrub_days").default(90).notNull(),
     sendingTransport: sendingTransport("sending_transport").default("resend").notNull(),
-    smtpHost: text("smtp_host"),
-    smtpPort: integer("smtp_port"),
-    smtpUsernameEncrypted: text("smtp_username_encrypted"),
-    smtpPasswordEncrypted: text("smtp_password_encrypted"),
-    smtpSecure: boolean("smtp_secure").default(true).notNull(),
-    smtpFromAddress: text("smtp_from_address"),
+    // AWS SES v2. Access keys are optional: when unset the SDK default
+    // credential chain (IAM role, instance profile, env) is used.
+    awsSesRegion: text("aws_ses_region"),
+    awsSesAccessKeyIdEncrypted: text("aws_ses_access_key_id_encrypted"),
+    awsSesSecretAccessKeyEncrypted: text("aws_ses_secret_access_key_encrypted"),
+    awsSesConfigurationSet: text("aws_ses_configuration_set"),
+    // Azure Communication Services Email.
+    acsConnectionStringEncrypted: text("acs_connection_string_encrypted"),
     twilioAccountSidEncrypted: text("twilio_account_sid_encrypted"),
     twilioAuthTokenEncrypted: text("twilio_auth_token_encrypted"),
     twilioMessagingServiceSidEncrypted: text("twilio_messaging_service_sid_encrypted"),

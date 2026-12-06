@@ -60,7 +60,7 @@ The rendered HTML captured for the email and landing page is also saved under `d
 - Manages employees with manual entry, CSV import, groups, departments, managers, timezones, soft deactivation, and risk scores.
 - Provides phishing simulation email templates, landing page templates, and short training modules.
 - Builds campaigns with a template, landing page, target group, send strategy, optional node-cron schedule, and per-recipient tracking token.
-- Sends simulation emails through Resend using the organisation's API key and sender From address.
+- Sends simulation emails through the organisation's choice of Resend, Amazon SES (v2) or Azure Communication Services Email, using its own credentials and verified sender From address. SES can use the server's IAM role instead of stored access keys.
 - Tracks sent, opened, clicked, submitted, reported, trained, bounced, and complained events.
 - Records credential form submissions without storing password values.
 - Matches reported emails through inbound report markers and tokenised report addresses.
@@ -89,7 +89,7 @@ Australian spelling is intentional throughout the app. Use `organisation`, not `
 - Drizzle ORM with PostgreSQL
 - Tailwind CSS v4 and shadcn/ui
 - React Email style HTML rendering for campaign templates
-- Resend for outbound simulation delivery and inbound report handling
+- Resend, Amazon SES or Azure Communication Services Email for outbound simulation delivery; Resend for inbound report handling
 - node-cron for local scheduled campaign dispatch
 - Playwright for product audit and README screenshot capture
 

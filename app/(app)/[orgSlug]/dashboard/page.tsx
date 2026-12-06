@@ -7,6 +7,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { requireOrganisationForSlug } from "@/lib/auth/organisation";
 import { getRiskDashboardData, parseCohortSort } from "@/lib/risk/dashboard";
 import { cn } from "@/lib/utils";
+import { isTransportConfigured, SENDING_TRANSPORT_LABELS } from "@/lib/email/campaign-sender";
 
 function percent(value: number | null) {
   return value === null ? "No data" : `${value}%`;
@@ -50,14 +51,9 @@ export default async function DashboardPage({
   const cohortSort = parseCohortSort(rawCohortSort);
   const organisation = await requireOrganisationForSlug(orgSlug);
   const dashboard = await getRiskDashboardData(organisation, cohortSort);
-  const transportConfigured =
-    organisation.sendingTransport === "smtp"
-      ? Boolean(organisation.smtpHost && organisation.smtpPort && organisation.smtpFromAddress)
-      : Boolean(organisation.resendApiKeyEncrypted);
-  const fromAddressConfigured =
-    organisation.sendingTransport === "smtp"
-      ? Boolean(organisation.smtpFromAddress || organisation.senderFromAddress)
-      : Boolean(organisation.senderFromAddress);
+  const fromAddressConfigured = Boolean(organisation.senderFromAddress?.trim());
+  // Credentials only; the From address has its own checklist row.
+  const transportConfigured = isTransportConfigured({ ...organisation, senderFromAddress: "set" });
   const sortHref =
     cohortSort === "riskDeltaDesc"
       ? `/${orgSlug}/dashboard?cohortSort=riskDeltaAsc`
@@ -314,7 +310,7 @@ export default async function DashboardPage({
                   <Clock className="size-4" aria-hidden="true" />
                 )}
                 <span>
-                  {organisation.sendingTransport === "smtp" ? "Configure SMTP relay" : "Add Resend API key"}
+                  {`Configure ${SENDING_TRANSPORT_LABELS[organisation.sendingTransport]}`}
                 </span>
               </div>
               <div className="flex items-center gap-2 text-muted-foreground">

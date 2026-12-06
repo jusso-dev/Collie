@@ -22,6 +22,7 @@ import {
 } from "@/lib/db/schema";
 import { buildCampaignTrackingUrls } from "@/lib/email/campaign-renderer";
 import { trackingUrlWarning } from "@/lib/tracking/public-url";
+import { isTransportConfigured } from "@/lib/email/campaign-sender";
 
 export default async function CampaignsPage({
   params,
@@ -119,14 +120,7 @@ export default async function CampaignsPage({
     }),
   );
   const targetsByCampaign = new Map(targetCounts);
-  const sendingConfigured =
-    organisation.sendingTransport === "smtp"
-      ? Boolean(
-          organisation.smtpHost &&
-            organisation.smtpPort &&
-            (organisation.smtpFromAddress || organisation.senderFromAddress),
-        )
-      : Boolean(organisation.resendApiKeyEncrypted && organisation.senderFromAddress);
+  const sendingConfigured = isTransportConfigured(organisation);
   const warning = trackingUrlWarning();
 
   return (

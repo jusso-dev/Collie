@@ -110,12 +110,11 @@ test("Resend transport fails closed on unsealed or malformed keys and accepts se
     sendingTransport: "resend",
     senderFromAddress: "security@example.test",
     resendApiKeyEncrypted: sealed,
-    smtpHost: null,
-    smtpPort: null,
-    smtpUsernameEncrypted: null,
-    smtpPasswordEncrypted: null,
-    smtpSecure: true,
-    smtpFromAddress: null,
+    awsSesRegion: null,
+    awsSesAccessKeyIdEncrypted: null,
+    awsSesSecretAccessKeyEncrypted: null,
+    awsSesConfigurationSet: null,
+    acsConnectionStringEncrypted: null,
   });
   await expect(transport.verify()).resolves.toBeUndefined();
 
@@ -125,12 +124,11 @@ test("Resend transport fails closed on unsealed or malformed keys and accepts se
       sendingTransport: "resend",
       senderFromAddress: "security@example.test",
       resendApiKeyEncrypted: "re_plaintext_legacy_key",
-      smtpHost: null,
-      smtpPort: null,
-      smtpUsernameEncrypted: null,
-      smtpPasswordEncrypted: null,
-      smtpSecure: true,
-      smtpFromAddress: null,
+      awsSesRegion: null,
+      awsSesAccessKeyIdEncrypted: null,
+      awsSesSecretAccessKeyEncrypted: null,
+      awsSesConfigurationSet: null,
+      acsConnectionStringEncrypted: null,
     }),
   ).toThrow();
 

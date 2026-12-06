@@ -456,12 +456,10 @@ export default async function SettingsPage({
         initialTransport={organisation.sendingTransport}
         senderFromAddress={organisation.senderFromAddress}
         hasResendKey={Boolean(organisation.resendApiKeyEncrypted)}
-        smtpHost={organisation.smtpHost}
-        smtpPort={organisation.smtpPort}
-        smtpUsername={safeOpen(organisation.smtpUsernameEncrypted)}
-        hasSmtpPassword={Boolean(organisation.smtpPasswordEncrypted)}
-        smtpSecure={organisation.smtpSecure}
-        smtpFromAddress={organisation.smtpFromAddress}
+        awsSesRegion={organisation.awsSesRegion}
+        awsSesConfigurationSet={organisation.awsSesConfigurationSet}
+        hasAwsSesAccessKeys={Boolean(organisation.awsSesAccessKeyIdEncrypted && organisation.awsSesSecretAccessKeyEncrypted)}
+        hasAcsConnectionString={Boolean(organisation.acsConnectionStringEncrypted)}
         testRecipientDefault={null}
       />
       <div className="flex flex-col gap-2 rounded-lg border border-border bg-card p-5 md:flex-row md:items-center md:justify-between">
