@@ -330,6 +330,9 @@ export const twoFactors = pgTable(
     secret: text("secret").notNull(),
     backupCodes: text("backup_codes").notNull(),
     verified: boolean("verified").default(true).notNull(),
+    // better-auth 1.7 two-factor brute-force lockout.
+    failedVerificationCount: integer("failed_verification_count").default(0),
+    lockedUntil: timestamp("locked_until", { withTimezone: true }),
   },
   (table) => [
     index("two_factors_user_id_idx").on(table.userId),

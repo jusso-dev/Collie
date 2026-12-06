@@ -1,5 +1,5 @@
 import { Resend } from "resend";
-import nodemailer from "nodemailer";
+import nodemailer, { type Transporter } from "nodemailer";
 
 import { openTotpSecret } from "@/lib/auth/totp";
 import { renderSimulationAttachments, type SimulationAttachmentPayload } from "@/lib/attachments/renderers";
@@ -187,7 +187,7 @@ class SmtpTransport implements CampaignTransport {
     this.config = config;
   }
 
-  private buildTransporter(): nodemailer.Transporter {
+  private buildTransporter(): Transporter {
     const secure = this.config.secure;
     const auth =
       this.config.username && this.config.password

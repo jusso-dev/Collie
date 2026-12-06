@@ -191,7 +191,7 @@ export default async function SettingsPage({
     .from(ssoConfigurations)
     .where(eq(ssoConfigurations.organisationId, organisation.id))
     .limit(1);
-  const ssoRedirectUri = `${appUrl}/api/auth/oauth2/callback/oidc-${organisation.id}`;
+  const ssoRedirectUri = `${appUrl}/api/auth/callback/oidc-${organisation.id}`;
 
   const [apiKeyRow] = await db
     .select({

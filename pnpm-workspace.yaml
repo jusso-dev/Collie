@@ -1,3 +1,15 @@
 ignoredBuiltDependencies:
   - sharp
   - unrs-resolver
+
+# Security floors for transitive deps whose parents still pin vulnerable
+# versions (Dependabot). Remove each once the parent ships a fixed release.
+overrides:
+  # inngest optional peer
+  hono: ^4.13.23
+  # @vercel/blob -> @vercel/oidc -> @vercel/cli-config pins zod 4.1.11
+  "@vercel/cli-config>zod": ^4.6.7
+  # drizzle-kit -> @esbuild-kit/core-utils pins esbuild 0.18.20
+  "@esbuild-kit/core-utils>esbuild": ^0.25.12
+  # inngest -> gaxios -> rimraf 5 -> glob 10 uses minimatch 9 (no patched 9.x)
+  "glob@10>minimatch": ^11.0.10

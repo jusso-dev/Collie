@@ -56,7 +56,7 @@ export function SignInForm() {
         window.location.assign(samlLoginUrl.toString());
         return;
       }
-      const oauthResult = await signIn.oauth2({ providerId: result.providerId, callbackURL });
+      const oauthResult = await signIn.social({ provider: result.providerId, callbackURL });
       if (oauthResult.error) {
         setServerError(oauthResult.error.message ?? "Unable to start SSO sign-in");
       }
