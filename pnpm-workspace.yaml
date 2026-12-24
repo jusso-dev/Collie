@@ -15,3 +15,5 @@ overrides:
   # imports rimraf at runtime. rimraf 6 uses glob 14.
   "gaxios>rimraf": ^6.1.4
   glob: ^14.0.6
+  # htmlparser2 -> domutils <4.1.0 (CVE-2026-145168)
+  domutils: ">=4.1.0"
