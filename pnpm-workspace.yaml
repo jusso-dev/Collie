@@ -5,6 +5,7 @@ ignoredBuiltDependencies:
 # Security floors for transitive deps whose parents still pin vulnerable
 # versions (Dependabot). Remove each once the parent ships a fixed release.
 overrides:
+  'minimatch@>=7.0.0 <11.0.25': '^11.0.31'
   # inngest optional peer
   hono: ^4.13.23
   # @vercel/blob -> @vercel/oidc -> @vercel/cli-config pins zod 4.1.11
